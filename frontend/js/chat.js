@@ -3,14 +3,20 @@ const maNhom = parseInt(urlParams.get('maNhom'));
 let currentUserId = null;
 let ws = null;
 let isTruongNhom = false;
+let reconnectTimer = null;
+let reconnectDelay = 1000;
 
 document.addEventListener('DOMContentLoaded', async () => {
-    if (!localStorage.getItem('token') || !maNhom) { window.location.href = 'nhom-cua-ban.html'; return; }
+    if (!getAuthToken() || !maNhom) { window.location.href = 'nhom-cua-ban.html'; return; }
     
-    const userStr = localStorage.getItem('user');
-    if (userStr) {
-        const user = JSON.parse(userStr);
+    const user = getAuthUser();
+    if (user) {
         currentUserId = user.ma_tai_khoan;
+    }
+    if (!currentUserId) {
+        showToast('Không tìm thấy tài khoản đăng nhập. Vui lòng đăng nhập lại.', 'error');
+        window.location.href = 'dang-nhap.html';
+        return;
     }
 
     try {
@@ -27,9 +33,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         e.preventDefault();
         const input = document.getElementById('chat-input');
         const text = input.value.trim();
-        if (text && ws && ws.readyState === WebSocket.OPEN) {
+        if (!text) return;
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+            showToast('Chat đang kết nối lại. Tin nhắn chưa được gửi, vui lòng thử lại.', 'error');
+            if (!reconnectTimer) connectWebSocket();
+            return;
+        }
+        try {
             ws.send(text);
             input.value = '';
+        } catch (err) {
+            showToast('Không gửi được tin nhắn. Nội dung vẫn còn trong ô nhập, vui lòng thử lại.', 'error');
+            if (ws && ws.readyState < WebSocket.CLOSING) ws.close();
         }
     });
 });
@@ -45,13 +60,32 @@ async function loadLichSuTinNhan() {
 
 function connectWebSocket() {
     if (!currentUserId) return; // BẢO VỆ SERVER: Không kết nối nếu không có ID
+    if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
     const wsUrl = API_BASE.replace('http://', 'ws://').replace('/api', '');
-    ws = new WebSocket(`${wsUrl}/ws/chat/${maNhom}/${currentUserId}`);
-    ws.onmessage = (event) => {
+    const connection = new WebSocket(`${wsUrl}/ws/chat/${maNhom}/${currentUserId}`);
+    ws = connection;
+    connection.onopen = () => {
+        reconnectDelay = 1000;
+        if (reconnectTimer) {
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+        }
+    };
+    connection.onmessage = (event) => {
         const msg = JSON.parse(event.data);
         if (!msg.system) { renderTinNhan(msg); }
     };
-    ws.onclose = () => { setTimeout(connectWebSocket, 3000); };
+    connection.onerror = () => console.warn('Kết nối chat WebSocket gặp lỗi.');
+    connection.onclose = () => {
+        if (ws === connection) ws = null;
+        if (!reconnectTimer) {
+            reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                connectWebSocket();
+            }, reconnectDelay);
+            reconnectDelay = Math.min(reconnectDelay * 2, 10000);
+        }
+    };
 }
 
 function renderTinNhan(msg) {

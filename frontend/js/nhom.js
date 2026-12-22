@@ -5,8 +5,16 @@ let danhSachMonHocGlobal = [];
 let danhSachYeuCauChoDuyet = [];
 
 document.addEventListener('DOMContentLoaded', () => {
-    if (!localStorage.getItem('token')) { window.location.href = 'dang-nhap.html'; return; }
-    setupTabs(); loadTatCaDuLieu();
+    if (!getAuthToken()) { window.location.href = 'dang-nhap.html'; return; }
+    setupTabs();
+    loadTatCaDuLieu();
+    loadMonHoc();
+});
+
+window.addEventListener('pageshow', (event) => {
+    if (event.persisted && getAuthToken()) {
+        loadTatCaDuLieu();
+    }
 });
 
 function setupTabs() {
@@ -18,36 +26,47 @@ function setupTabs() {
             document.querySelectorAll('.tab-content').forEach(c => c.style.display = 'none');
             const content = document.getElementById(`tab-${tabName}`);
             if (content) { content.style.display = 'block'; }
+            loadTatCaDuLieu();
         });
     });
 }
 
 async function loadTatCaDuLieu() {
     try {
-        const dataNhom = await apiCall('/nhom/cua-toi', { method: 'GET' });
+        const dataNhom = await apiCall(`/nhom/cua-toi?_=${Date.now()}`, { method: 'GET' });
         danhSachTatCaNhom = dataNhom.danhSach || [];
         renderDangThamGia(); 
         renderDaTao(); 
-        
-        const dataYeuCau = await apiCall('/nhom/yeu-cau-gui-di', { method: 'GET' });
+    } catch (err) {
+        danhSachTatCaNhom = [];
+        renderDangThamGia();
+        renderDaTao();
+        showToast(err.message || 'Không tải được danh sách nhóm!', 'error');
+    }
+
+    try {
+        const dataYeuCau = await apiCall(`/nhom/yeu-cau-gui-di?_=${Date.now()}`, { method: 'GET' });
         danhSachYeuCau = dataYeuCau.danhSach || [];
         renderYeuCau();
-    } catch (err) { showToast('Lỗi tải dữ liệu!', 'error'); }
+    } catch (err) {
+        danhSachYeuCau = [];
+        renderYeuCau();
+        showToast(err.message || 'Không tải được yêu cầu đã gửi!', 'error');
+    }
 }
 
 function renderDangThamGia() {
     const list = document.getElementById('list-dang-tham-gia'); 
     const count = document.getElementById('count-dang-tham-gia');
-    const dsHoatDong = danhSachTatCaNhom.filter(n => n.trangThai !== 'da_giai_tan');
-    count.textContent = dsHoatDong.length;
-    if (dsHoatDong.length === 0) { list.innerHTML = `<div class="empty-tab"><p>Bạn chưa tham gia nhóm nào.</p></div>`; return; }
-    list.innerHTML = dsHoatDong.map(nhom => renderNhomCard(nhom, 'dang-tham-gia')).join('');
+    count.textContent = danhSachTatCaNhom.length;
+    if (danhSachTatCaNhom.length === 0) { list.innerHTML = `<div class="empty-tab"><p>Bạn chưa tham gia nhóm nào.</p></div>`; return; }
+    list.innerHTML = danhSachTatCaNhom.map(nhom => renderNhomCard(nhom, 'dang-tham-gia')).join('');
 }
 
 function renderDaTao() {
     const list = document.getElementById('list-da-tao'); 
     const count = document.getElementById('count-da-tao');
-    const nhomDaTao = danhSachTatCaNhom.filter(n => n.vaiTro === 'truong_nhom' && n.trangThai !== 'da_giai_tan');
+    const nhomDaTao = danhSachTatCaNhom.filter(n => n.vaiTro === 'truong_nhom');
     count.textContent = nhomDaTao.length;
     if (nhomDaTao.length === 0) { list.innerHTML = `<div class="empty-tab"><p>Bạn chưa có nhóm nào.</p></div>`; return; }
     list.innerHTML = nhomDaTao.map(nhom => renderNhomCard(nhom, 'da-tao')).join('');
@@ -56,11 +75,12 @@ function renderDaTao() {
 function renderYeuCau() {
     const list = document.getElementById('list-yeu-cau'); 
     const count = document.getElementById('count-yeu-cau');
-    count.textContent = danhSachYeuCau.length;
-    if (danhSachYeuCau.length === 0) { list.innerHTML = `<div class="empty-tab"><p>Bạn chưa gửi yêu cầu nào.</p></div>`; return; }
-    list.innerHTML = danhSachYeuCau.map(yc => `
+    const yeuCauChuaChapNhan = danhSachYeuCau.filter(yc => yc.trangThai !== 'da_chap_nhan');
+    count.textContent = yeuCauChuaChapNhan.length;
+    if (yeuCauChuaChapNhan.length === 0) { list.innerHTML = `<div class="empty-tab"><p>Không còn yêu cầu nào đang chờ duyệt.</p></div>`; return; }
+    list.innerHTML = yeuCauChuaChapNhan.map(yc => `
         <div class="nhom-card" onclick="openGroupModal(${yc.maNhom})">
-            <div class="nhom-vai-tro" style="background: var(--bg-hover); color: var(--text-secondary);">Đã gửi</div>
+            <div class="nhom-vai-tro" style="background: var(--bg-hover); color: ${yc.trangThai === 'da_tu_choi' ? '#EF4444' : 'var(--text-secondary)'};">${yc.trangThai === 'da_tu_choi' ? 'Đã từ chối' : 'Đang chờ duyệt'}</div>
             <div><h3 class="nhom-title">${yc.tenNhom}</h3></div>
             <p class="nhom-desc">${yc.moTa || 'Chưa có mô tả'}</p>
             <div class="nhom-meta"><span class="nhom-meta-item">Sĩ số: ${yc.soThanhVienHienTai}/${yc.soThanhVienToiDa}</span></div>
@@ -70,9 +90,16 @@ function renderYeuCau() {
 function renderNhomCard(nhom, context) {
     const vaiTroClass = `vai-tro-${nhom.vaiTro === 'truong_nhom' ? 'truong' : nhom.vaiTro === 'pho_nhom' ? 'pho' : 'thanh-vien'}`;
     const vaiTroText = nhom.vaiTro === 'truong_nhom' ? 'Trưởng nhóm' : nhom.vaiTro === 'pho_nhom' ? 'Phó nhóm' : 'Thành viên';
+    const daKetThuc = nhom.trangThai === 'da_giai_tan';
     
     let actions = '';
-    if (context === 'dang-tham-gia') { 
+    if (daKetThuc) {
+        actions = `
+            <div style="display: flex; gap: 8px; justify-content: flex-end; width: 100%;">
+                <button class="btn btn-secondary btn-sm" onclick="event.stopPropagation(); window.location.href='danh-gia.html'">Đánh giá thành viên</button>
+            </div>
+        `;
+    } else if (context === 'dang-tham-gia') {
         actions = `
             <div style="display: flex; gap: 8px; justify-content: flex-end; width: 100%;">
                 <!-- NÚT RỜI NHÓM ĐƯỢC ĐƯA RA NGOÀI -->
@@ -91,7 +118,7 @@ function renderNhomCard(nhom, context) {
     
     return `
         <div class="nhom-card ${vaiTroClass}" onclick="openGroupModal(${nhom.maNhom})">
-            <div class="nhom-vai-tro">${vaiTroText}</div>
+            <div class="nhom-vai-tro">${vaiTroText}${daKetThuc ? ' | Đã kết thúc' : ''}</div>
             <div><h3 class="nhom-title">${nhom.tenNhom}</h3><div class="nhom-type" style="margin-top: 6px;">${nhom.tenMonHoc || 'Chưa rõ môn'}</div></div>
             <p class="nhom-desc">${nhom.moTa || 'Chưa có mô tả'}</p>
             <div class="nhom-meta"><span class="nhom-meta-item">Sĩ số: ${nhom.soThanhVienHienTai}/${nhom.soThanhVienToiDa}</span></div>
@@ -109,7 +136,10 @@ function openGroupModal(maNhom) {
     document.getElementById('modal-desc').textContent = group.moTa || 'Chưa có mô tả';
     
     let actions = '';
-    if (group.vaiTro === 'truong_nhom') {
+    if (group.trangThai === 'da_giai_tan') {
+        actions = `<button class="btn btn-secondary" onclick="closeGroupModal()">Đóng</button>
+                   <button class="btn btn-primary" onclick="closeGroupModal(); window.location.href='danh-gia.html';">Đánh giá thành viên</button>`;
+    } else if (group.vaiTro === 'truong_nhom') {
         // Nếu là trưởng nhóm, không cho rời nhóm (phải dùng nút Giải tán hoặc Chuyển quyền)
         actions = `<button class="btn btn-secondary" onclick="closeGroupModal()">Đóng</button>
                    <button class="btn btn-primary" onclick="closeGroupModal(); moModalQuanLy(${group.maNhom});">Quản lý nhóm</button>`;
@@ -131,24 +161,42 @@ function taoNhomMoi() {
     document.getElementById('modal-tao-nhom').style.display = 'flex'; 
     document.getElementById('tao-ten-nhom').value = '';
     document.getElementById('tao-mo-ta').value = '';
+    document.getElementById('tao-mon-hoc').innerHTML = '<option value="">-- Đang tải môn học --</option>';
     loadMonHoc(); 
 }
 function dongModalTaoNhom() { document.getElementById('modal-tao-nhom').style.display = 'none'; }
 
 async function loadMonHoc() {
-    if (danhSachMonHocGlobal.length > 0) return;
+    const select = document.getElementById('tao-mon-hoc');
+    if (!select) return;
+    if (danhSachMonHocGlobal.length > 0) {
+        select.innerHTML = '<option value="">-- Chọn môn học --</option>' +
+            danhSachMonHocGlobal.map(m => `<option value="${m.ma_mon_hoc}">${m.ma_mon} - ${m.ten_mon_hoc}</option>`).join('');
+        return;
+    }
+
+    select.innerHTML = '<option value="">-- Đang tải môn học --</option>';
     try { 
         const data = await apiCall('/mon-hoc', { method: 'GET' }); 
         danhSachMonHocGlobal = data; 
-        const select = document.getElementById('tao-mon-hoc');
-        select.innerHTML = '<option value="">-- Chọn môn học --</option>' + data.map(m => `<option value="${m.ma_mon_hoc}">${m.ma_mon} - ${m.ten_mon_hoc}</option>`).join('');
-    } catch (err) { console.error('Lỗi tải môn học'); }
+        if (!Array.isArray(data) || data.length === 0) {
+            select.innerHTML = '<option value="">-- Chưa có môn học phù hợp --</option>';
+            showToast('Chưa có môn học phù hợp với chuyên ngành của tài khoản!', 'error');
+            return;
+        }
+        select.innerHTML = '<option value="">-- Chọn môn học --</option>' +
+            data.map(m => `<option value="${m.ma_mon_hoc}">${m.ma_mon} - ${m.ten_mon_hoc}</option>`).join('');
+    } catch (err) {
+        danhSachMonHocGlobal = [];
+        select.innerHTML = '<option value="">-- Không tải được môn học --</option>';
+        showToast(err.message || 'Không tải được danh sách môn học. Hãy thử mở lại form!', 'error');
+    }
 }
 
 async function xuLyTaoNhom() {
     const maMonHocVal = document.getElementById('tao-mon-hoc').value;
     if (!maMonHocVal) { showToast('Vui lòng chọn Môn học!', 'error'); return; }
-    const payload = { ten_nhom: document.getElementById('tao-ten-nhom').value, ma_mon_hoc: parseInt(maMonHocVal), linh_vuc: "An toàn thông tin", mo_ta: document.getElementById('tao-mo-ta').value, hinh_thuc_hoat_dong: "Offline", dia_diem_co_dinh: "Thư viện", so_thanh_vien_toi_da: 10, mo_ta_de_tai: "", muc_tieu: "" };
+    const payload = { ten_nhom: document.getElementById('tao-ten-nhom').value, ma_mon_hoc: parseInt(maMonHocVal), linh_vuc: document.getElementById('tao-linh-vuc').value, mo_ta: document.getElementById('tao-mo-ta').value, hinh_thuc_hoat_dong: "Offline", dia_diem_co_dinh: "Thư viện", so_thanh_vien_toi_da: 10, mo_ta_de_tai: "", muc_tieu: "" };
     if (!payload.ten_nhom) { showToast('Vui lòng nhập Tên nhóm!', 'error'); return; }
     const btn = document.querySelector('#modal-tao-nhom .btn-primary'); btn.textContent = 'Đang tạo...'; btn.disabled = true;
     try { const data = await apiCall('/nhom/tao-moi', { method: 'POST', body: JSON.stringify(payload) }); showToast(data.message || 'Tạo nhóm thành công!', 'success'); dongModalTaoNhom(); await loadTatCaDuLieu(); } catch (err) { showToast(err.message || 'Lỗi khi tạo nhóm!', 'error'); } finally { btn.textContent = 'Tạo nhóm'; btn.disabled = false; }
@@ -264,10 +312,13 @@ function switchQLTab(tab) {
 async function loadThongTinQuanLy() { try { const data = await apiCall(`/nhom/${currentManageId}/chi-tiet`, { method: 'GET' }); document.getElementById('ql-ten-nhom').textContent = data.tenNhom; document.getElementById('ql-mon-hoc').textContent = data.tenMonHoc || 'Chưa cập nhật'; document.getElementById('ql-si-so').textContent = `${data.soThanhVienHienTai}/${data.soThanhVienToiDa}`; } catch (err) { console.error(err); } }
 
 async function loadYeuCauQuanLy() {
+    const maNhom = currentManageId;
+    if (!maNhom) return;
     const list = document.getElementById('ql-content-yc'); 
     list.innerHTML = '<p style="color: var(--text-muted); font-style: italic;">Đang tải yêu cầu...</p>';
     try {
-        const data = await apiCall(`/nhom/${currentManageId}/yeu-cau-cho-duyet`, { method: 'GET' }); 
+        const data = await apiCall(`/nhom/${maNhom}/yeu-cau-cho-duyet`, { method: 'GET' });
+        if (currentManageId !== maNhom) return;
         danhSachYeuCauChoDuyet = data.danhSach || []; // Lưu lại để dùng cho Modal
         document.getElementById('ql-count-yc').textContent = danhSachYeuCauChoDuyet.length;
         
@@ -291,6 +342,7 @@ async function loadYeuCauQuanLy() {
             </div>
         `).join('');
     } catch (err) { 
+        if (currentManageId !== maNhom) return;
         list.innerHTML = `<p style="color: #EF4444;">Lỗi tải yêu cầu!</p>`; 
     }
 }
@@ -314,9 +366,14 @@ async function duyetYeuCau(maYeuCau) {
         try { 
             await apiCall(`/nhom/yeu-cau/${maYeuCau}/duyet`, { method: 'POST' }); 
             showToast('Đã duyệt!', 'success'); 
-            loadYeuCauQuanLy(); loadThanhVienQuanLy(); loadTatCaDuLieu(); 
+            await Promise.all([
+                loadYeuCauQuanLy(),
+                loadThanhVienQuanLy(),
+                loadThongTinQuanLy(),
+                loadTatCaDuLieu()
+            ]);
             if(document.getElementById('ql-tab-bd').classList.contains('active')) loadBaiDangQuanLy();
-        } catch (err) { showToast('Lỗi!', 'error'); }
+        } catch (err) { showToast(err.message || 'Lỗi khi duyệt yêu cầu!', 'error'); throw err; }
     });
 }
 
@@ -383,15 +440,26 @@ async function xoaBaiDang(maBaiDang) {
 // ============================================
 function giaiTanNhom() {
     showCustomConfirm('Bạn có chắc chắn muốn GIẢI TÁN nhóm này? Hành động này sẽ đóng tất cả bài đăng tuyển và không thể hoàn tác!', async () => {
+        const btn = document.querySelector('#modal-quan-ly button[onclick="giaiTanNhom()"]');
+        if (btn && btn.disabled) return;
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = 'Đang giải tán...';
+        }
         try {
             await apiCall(`/nhom/${currentManageId}/giai-tan`, { method: 'DELETE' });
             
             showToast('Đã giải tán nhóm thành công!', 'success');
-            closeModalQuanLy(); 
-            loadTatCaDuLieu();  
+            closeModalQuanLy();
+            await loadTatCaDuLieu();
             
         } catch (err) {
             showToast(err.message || 'Lỗi khi giải tán nhóm!', 'error');
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = 'Giải tán nhóm';
+            }
         }
     });
 }

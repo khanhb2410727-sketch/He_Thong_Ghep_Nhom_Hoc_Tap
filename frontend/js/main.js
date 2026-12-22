@@ -1,18 +1,45 @@
 // ============================================
 // CẤU HÌNH CHUNG
 // ============================================
-const API_BASE = 'http://localhost:8000/api';
+const API_BASE = 'http://127.0.0.1:8002/api';
 let danhSachBaiDang = []; 
 let currentApplyId = null; 
 let isAutoMatchActive = false;
+
+function getAuthToken() {
+    return sessionStorage.getItem('token');
+}
+
+function getAuthUser() {
+    const userStr = sessionStorage.getItem('user');
+    return userStr ? JSON.parse(userStr) : null;
+}
+
+function setAuthSession(token, user) {
+    sessionStorage.setItem('token', token);
+    sessionStorage.setItem('user', JSON.stringify(user));
+}
+
+function clearAuthSession() {
+    sessionStorage.removeItem('token');
+    sessionStorage.removeItem('user');
+}
+
+// Chuyển dữ liệu đăng nhập cũ sang phiên riêng của tab, tránh dùng localStorage chung.
+if (!sessionStorage.getItem('token') && localStorage.getItem('token')) {
+    sessionStorage.setItem('token', localStorage.getItem('token'));
+    const oldUser = localStorage.getItem('user');
+    if (oldUser) sessionStorage.setItem('user', oldUser);
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+}
 
 // ============================================
 // BẢO VỆ PHÂN QUYỀN (ROUTE GUARD)
 // ============================================
 document.addEventListener('DOMContentLoaded', () => {
-    const userStr = localStorage.getItem('user');
-    if (userStr) {
-        const user = JSON.parse(userStr);
+    const user = getAuthUser();
+    if (user) {
         const path = window.location.pathname;
         const isAdminPage = path.includes('admin.html');
 
@@ -31,18 +58,29 @@ document.addEventListener('DOMContentLoaded', () => {
 // CÁC HÀM TIỆN ÍCH
 // ============================================
 async function apiCall(endpoint, options = {}) {
-    const token = localStorage.getItem('token');
+    const token = getAuthToken();
     const headers = {
         'Content-Type': 'application/json',
         ...(token && { 'Authorization': `Bearer ${token}` }),
         ...options.headers
     };
-    
-    const res = await fetch(`${API_BASE}${endpoint}`, { ...options, headers });
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+
+    let res;
+    try {
+        res = await fetch(`${API_BASE}${endpoint}`, { ...options, headers, signal: controller.signal });
+    } catch (err) {
+        if (err.name === 'AbortError') {
+            throw new Error('Máy chủ phản hồi quá lâu. Vui lòng thử lại!');
+        }
+        throw err;
+    } finally {
+        clearTimeout(timeoutId);
+    }
     
     if (res.status === 401) {
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
+        clearAuthSession();
         showToast('Phiên đăng nhập đã hết hạn!', 'error');
         setTimeout(() => window.location.href = 'dang-nhap.html', 1500);
         return;
@@ -74,18 +112,54 @@ function showToast(message, type = 'success') {
 
 function formatScore(score) { return Math.round(score * 100) + '%'; }
 
+function showCustomConfirm(message, onConfirm) {
+    const existing = document.getElementById('custom-confirm-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'custom-confirm-modal';
+    modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.75);backdrop-filter:blur(6px);z-index:10001;display:flex;align-items:center;justify-content:center;padding:20px;';
+    modal.innerHTML = `
+        <div style="background:var(--bg-card);border:1px solid var(--border-light);border-radius:var(--radius-xl);width:100%;max-width:420px;padding:24px;box-shadow:var(--shadow-lg);">
+            <p style="color:var(--text-primary);font-size:16px;line-height:1.5;margin-bottom:24px;">${message}</p>
+            <div style="display:flex;gap:12px;justify-content:flex-end;">
+                <button type="button" id="custom-confirm-cancel" class="btn btn-secondary">Hủy</button>
+                <button type="button" id="custom-confirm-ok" class="btn btn-primary">Xác nhận</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(modal);
+
+    const close = () => modal.remove();
+    document.getElementById('custom-confirm-cancel').onclick = close;
+    modal.onclick = (event) => { if (event.target === modal) close(); };
+
+    document.getElementById('custom-confirm-ok').onclick = async () => {
+        const button = document.getElementById('custom-confirm-ok');
+        button.disabled = true;
+        button.textContent = 'Đang xử lý...';
+        try {
+            await onConfirm();
+            close();
+        } catch (err) {
+            button.disabled = false;
+            button.textContent = 'Xác nhận';
+            throw err;
+        }
+    };
+}
+
 // ============================================
 // 1. HEADER (ĐỒNG BỘ AVATAR & THÔNG BÁO)
 // ============================================
 function updateHeaderAuth() {
     const userMenu = document.getElementById('user-menu');
     if (!userMenu) return;
-    const token = localStorage.getItem('token');
-    const userStr = localStorage.getItem('user');
+    const token = getAuthToken();
+    const user = getAuthUser();
 
-    if (token && userStr) {
-        const user = JSON.parse(userStr);
-        const avatarUrl = user.anh_dai_dien || `https://api.dicebear.com/7.x/adventurer/svg?seed=${user.ho_ten || 'Felix'}`;
+    if (token && user) {
+        const avatarUrl = user.anh_dai_dien || `https://api.dicebear.com/7.x/adventurer/svg?seed=${encodeURIComponent(user.ho_ten || 'Felix')}`;
         const isAdmin = user.loai_tai_khoan === 'admin';
         
         userMenu.innerHTML = `
@@ -145,7 +219,7 @@ function toggleThongBaoMenu(event) {
 }
 
 async function quetThongBao() {
-    if (!localStorage.getItem('token')) return;
+    if (!getAuthToken()) return;
     try {
         const data = await apiCall('/thong-bao', { method: 'GET' });
         const badge = document.getElementById('badge-thong-bao');
@@ -177,8 +251,7 @@ async function quetThongBao() {
 
 function dangXuat() {
     if (confirm('Bạn có chắc muốn đăng xuất?')) {
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
+        clearAuthSession();
         window.location.href = 'dang-nhap.html'; 
     }
 }
@@ -371,7 +444,7 @@ function closeGroupModal() {
 }
 
 function guiYeuCau(maBaiDang) {
-    if (!localStorage.getItem('token')) {
+    if (!getAuthToken()) {
         showToast('Vui lòng đăng nhập trước khi ứng tuyển!', 'error');
         setTimeout(() => window.location.href = 'dang-nhap.html', 1500);
         return;
@@ -482,7 +555,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function moModalBaoCao(loai, id) {
-    if (!localStorage.getItem('token')) {
+    if (!getAuthToken()) {
         showToast('Vui lòng đăng nhập để báo cáo!', 'error');
         return;
     }
@@ -520,7 +593,7 @@ async function submitBaoCao() {
 }
 
 function moModalHoTro() {
-    if (!localStorage.getItem('token')) {
+    if (!getAuthToken()) {
         showToast('Vui lòng đăng nhập để gửi yêu cầu!', 'error');
         return;
     }

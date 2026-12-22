@@ -1,3 +1,5 @@
+import asyncio
+import logging
 import os
 import shutil
 import uuid
@@ -12,7 +14,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from jose import jwt, JWTError
 
-from database import get_db
+from database import get_db, SessionLocal
 import models
 from auth import hash_password, verify_password, create_access_token, SECRET_KEY, ALGORITHM
 
@@ -23,8 +25,17 @@ from email.mime.multipart import MIMEMultipart
 from datetime import timedelta
 
 app = FastAPI(title="API Hệ Thống Ghép Nhóm")
+logger = logging.getLogger(__name__)
 from fastapi import Request
 from fastapi.responses import JSONResponse
+
+@app.middleware("http")
+async def khong_luu_cache_api(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
 
 # ==========================================
 # BẢO VỆ CỔNG (MIDDLEWARE CHẶN ADMIN GỌI API SINH VIÊN)
@@ -72,6 +83,38 @@ async def chan_admin_vao_trang_sinh_vien(request: Request, call_next):
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 os.makedirs("uploads", exist_ok=True)
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
+
+KHMT_MON_HOC = [
+    ("CT209", "Đồ họa nâng cao"),
+    ("CT220", "Hoạt hình trên máy tính"),
+    ("CT210", "Thị giác máy tính"),
+    ("CT312", "Khai khoáng dữ liệu"),
+    ("CT294", "Máy học ứng dụng"),
+    ("CT282", "Deep Learning"),
+    ("CT217", "Phân tích dữ liệu trực quan"),
+    ("CT219", "Xử lý ngôn ngữ tự nhiên"),
+]
+
+@app.on_event("startup")
+def them_mon_hoc_khmt_neu_chua_co():
+    db = SessionLocal()
+    try:
+        for ma_mon, ten_mon_hoc in KHMT_MON_HOC:
+            da_co = db.query(models.MonHoc).filter(
+                models.MonHoc.ma_mon == ma_mon,
+                models.MonHoc.nganh_ap_dung == "Khoa học máy tính"
+            ).first()
+            if not da_co:
+                db.add(models.MonHoc(
+                    ma_mon=ma_mon,
+                    ten_mon_hoc=ten_mon_hoc,
+                    so_tin_chi=3,
+                    nganh_ap_dung="Khoa học máy tính",
+                    nhom_mon_hoc="Chuyên ngành"
+                ))
+        db.commit()
+    finally:
+        db.close()
 
 def get_current_user(authorization: str = Header(None), db: Session = Depends(get_db)):
     if not authorization or not authorization.startswith("Bearer "): raise HTTPException(status_code=401, detail="Chưa đăng nhập")
@@ -196,6 +239,8 @@ def lay_mon_hoc(authorization: str = Header(None), db: Session = Depends(get_db)
     mon_hocs = db.query(models.MonHoc).filter(
         (models.MonHoc.nganh_ap_dung == "Tất cả") | (models.MonHoc.nganh_ap_dung == user_major)
     ).all()
+    if not mon_hocs:
+        mon_hocs = db.query(models.MonHoc).all()
 
     return [{"ma_mon_hoc": m.ma_mon_hoc, "ma_mon": m.ma_mon, "ten_mon_hoc": m.ten_mon_hoc, "nhom_mon_hoc": m.nhom_mon_hoc} for m in mon_hocs]
 
@@ -489,22 +534,31 @@ def lay_danh_sach_bai_dang(authorization: str = Header(None), db: Session = Depe
 @app.post("/api/bai-dang/{ma_bai_dang}/ung-tuyen")
 def ung_tuyen(ma_bai_dang: int, req: dict, current_user: models.TaiKhoan = Depends(get_current_user), db: Session = Depends(get_db)):
     bd = db.query(models.BaiDangTuyen).filter(models.BaiDangTuyen.ma_bai_dang == ma_bai_dang).first()
-    if not bd: return {"error": "Bài đăng không tồn tại!"}
+    if not bd: raise HTTPException(status_code=404, detail="Bài đăng không tồn tại")
     
     nhom = db.query(models.NhomHoc).filter(models.NhomHoc.ma_nhom == bd.ma_nhom).first()
+    if not nhom:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhóm")
+
+    da_la_thanh_vien = db.query(models.ThanhVienNhom).filter(
+        models.ThanhVienNhom.ma_nhom == bd.ma_nhom,
+        models.ThanhVienNhom.ma_tai_khoan == current_user.ma_tai_khoan
+    ).first()
+    if da_la_thanh_vien:
+        raise HTTPException(status_code=400, detail="Bạn đã là thành viên của nhóm này")
     
     # KIỂM TRA XEM NHÓM ĐÃ ĐẦY CHƯA
     if nhom.so_thanh_vien_hien_tai >= nhom.so_thanh_vien_toi_da:
-        return {"error": "Nhóm này đã đủ thành viên, không thể ứng tuyển!"}
+        raise HTTPException(status_code=400, detail="Nhóm này đã đủ thành viên, không thể ứng tuyển")
 
-    # Kiểm tra xem user đã ứng tuyển bài này chưa (tránh spam)
+    # Một người chỉ cần một yêu cầu đang chờ cho mỗi nhóm, dù nhóm có nhiều bài tuyển.
     da_ung_tuyen = db.query(models.YeuCauThamGia).filter(
-        models.YeuCauThamGia.ma_bai_dang == ma_bai_dang,
+        models.YeuCauThamGia.ma_nhom == bd.ma_nhom,
         models.YeuCauThamGia.nguoi_ung_tuyen == current_user.ma_tai_khoan,
         models.YeuCauThamGia.trang_thai == 'cho_duyet'
     ).first()
     if da_ung_tuyen:
-        return {"error": "Bạn đã gửi yêu cầu ứng tuyển cho nhóm này rồi!"}
+        raise HTTPException(status_code=409, detail="Bạn đã gửi yêu cầu ứng tuyển cho nhóm này rồi")
 
     db.add(models.YeuCauThamGia(ma_bai_dang=ma_bai_dang, ma_nhom=bd.ma_nhom, nguoi_ung_tuyen=current_user.ma_tai_khoan, loi_nhan=req.get("loi_nhan", ""), trang_thai="cho_duyet", ngay_tao=datetime.now()))
     db.commit()
@@ -575,14 +629,89 @@ def lay_ho_so_cong_khai(ma_tai_khoan: int, current_user: models.TaiKhoan = Depen
 
 @app.get("/api/nhom/{ma_nhom}/yeu-cau-cho-duyet")
 def lay_yeu_cau_cho_duyet(ma_nhom: int, current_user: models.TaiKhoan = Depends(get_current_user), db: Session = Depends(get_db)):
-    ket_qua = db.query(models.YeuCauThamGia, models.SinhVien).join(models.SinhVien, models.YeuCauThamGia.nguoi_ung_tuyen == models.SinhVien.ma_tai_khoan).filter(models.YeuCauThamGia.ma_nhom == ma_nhom, models.YeuCauThamGia.trang_thai == 'cho_duyet').all()
-    return {"danhSach": [{"maYeuCau": yc.ma_yeu_cau, "maTaiKhoan": sv.ma_tai_khoan, "hoTen": sv.ho_ten, "mssv": sv.mssv, "chuyenNganh": sv.chuyen_nganh or "Chưa cập nhật", "loiNhan": yc.loi_nhan or "", "ngayGui": str(yc.ngay_tao)} for yc, sv in ket_qua]}
+    is_leader = db.query(models.ThanhVienNhom).filter(
+        models.ThanhVienNhom.ma_nhom == ma_nhom,
+        models.ThanhVienNhom.ma_tai_khoan == current_user.ma_tai_khoan,
+        models.ThanhVienNhom.vai_tro == 'truong_nhom'
+    ).first()
+    if not is_leader:
+        raise HTTPException(status_code=403, detail="Chỉ trưởng nhóm mới được xem yêu cầu chờ duyệt")
+
+    ket_qua = db.query(models.YeuCauThamGia, models.SinhVien).join(
+        models.SinhVien,
+        models.YeuCauThamGia.nguoi_ung_tuyen == models.SinhVien.ma_tai_khoan
+    ).join(
+        models.BaiDangTuyen,
+        models.YeuCauThamGia.ma_bai_dang == models.BaiDangTuyen.ma_bai_dang
+    ).filter(
+        models.YeuCauThamGia.ma_nhom == ma_nhom,
+        models.YeuCauThamGia.trang_thai == 'cho_duyet',
+        models.BaiDangTuyen.ma_nhom == ma_nhom,
+        models.BaiDangTuyen.trang_thai == 'dang_mo'
+    ).order_by(
+        models.YeuCauThamGia.ngay_tao.desc(),
+        models.YeuCauThamGia.ma_yeu_cau.desc()
+    ).all()
+
+    danh_sach = []
+    da_hien_thi = set()
+    ma_thanh_vien = {
+        row[0] for row in db.query(models.ThanhVienNhom.ma_tai_khoan).filter(
+            models.ThanhVienNhom.ma_nhom == ma_nhom
+        ).all()
+    }
+    for yc, sv in ket_qua:
+        if sv.ma_tai_khoan in da_hien_thi or sv.ma_tai_khoan in ma_thanh_vien:
+            continue
+        da_hien_thi.add(sv.ma_tai_khoan)
+        danh_sach.append({
+            "maYeuCau": yc.ma_yeu_cau,
+            "maTaiKhoan": sv.ma_tai_khoan,
+            "hoTen": sv.ho_ten,
+            "mssv": sv.mssv,
+            "chuyenNganh": sv.chuyen_nganh or "Chưa cập nhật",
+            "loiNhan": yc.loi_nhan or "",
+            "ngayGui": str(yc.ngay_tao)
+        })
+    return {"danhSach": danh_sach}
 
 @app.post("/api/nhom/yeu-cau/{ma_yeu_cau}/duyet")
 def duyet_yeu_cau(ma_yeu_cau: int, current_user: models.TaiKhoan = Depends(get_current_user), db: Session = Depends(get_db)):
     yc = db.query(models.YeuCauThamGia).filter(models.YeuCauThamGia.ma_yeu_cau == ma_yeu_cau).first()
+    if not yc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu")
+
     nhom = db.query(models.NhomHoc).filter(models.NhomHoc.ma_nhom == yc.ma_nhom).first()
-    
+    if not nhom:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhóm")
+
+    is_leader = db.query(models.ThanhVienNhom).filter(
+        models.ThanhVienNhom.ma_nhom == yc.ma_nhom,
+        models.ThanhVienNhom.ma_tai_khoan == current_user.ma_tai_khoan,
+        models.ThanhVienNhom.vai_tro == 'truong_nhom'
+    ).first()
+    if not is_leader:
+        raise HTTPException(status_code=403, detail="Chỉ trưởng nhóm mới được duyệt thành viên")
+    if yc.trang_thai != 'cho_duyet':
+        raise HTTPException(status_code=400, detail="Yêu cầu đã được xử lý")
+    if nhom.so_thanh_vien_hien_tai >= nhom.so_thanh_vien_toi_da:
+        raise HTTPException(status_code=400, detail="Nhóm đã đủ thành viên")
+
+    existing_member = db.query(models.ThanhVienNhom).filter(
+        models.ThanhVienNhom.ma_nhom == yc.ma_nhom,
+        models.ThanhVienNhom.ma_tai_khoan == yc.nguoi_ung_tuyen
+    ).first()
+    if existing_member:
+        yc.trang_thai = 'da_chap_nhan'
+        yc.nguoi_duyet = current_user.ma_tai_khoan
+        db.commit()
+        return {
+            "message": "Người này đã là thành viên!",
+            "maNhom": nhom.ma_nhom,
+            "soThanhVienHienTai": nhom.so_thanh_vien_hien_tai,
+            "soThanhVienToiDa": nhom.so_thanh_vien_toi_da
+        }
+
     yc.trang_thai = 'da_chap_nhan'; yc.nguoi_duyet = current_user.ma_tai_khoan
     db.add(models.ThanhVienNhom(ma_nhom=yc.ma_nhom, ma_tai_khoan=yc.nguoi_ung_tuyen, vai_tro='thanh_vien', trang_thai='hoat_dong', ngay_tham_gia=datetime.now()))
     nhom.so_thanh_vien_hien_tai += 1 
@@ -655,9 +784,28 @@ def giai_tan_nhom(ma_nhom: int, current_user: models.TaiKhoan = Depends(get_curr
     if not check_quyen: raise HTTPException(status_code=403, detail="Bạn không phải trưởng nhóm!")
     
     nhom = db.query(models.NhomHoc).filter(models.NhomHoc.ma_nhom == ma_nhom).first()
-    nhom.trang_thai = 'da_giai_tan'
-    db.query(models.BaiDangTuyen).filter(models.BaiDangTuyen.ma_nhom == ma_nhom).update({"trang_thai": "da_dong"})
-    db.commit(); return {"message": "Đã giải tán nhóm thành công!"}
+    if not nhom:
+        raise HTTPException(status_code=404, detail="Không tìm thấy nhóm!")
+    if nhom.trang_thai == 'da_giai_tan':
+        db.commit()
+        return {"message": "Nhóm đã được giải tán!"}
+
+    try:
+        nhom.trang_thai = 'da_giai_tan'
+        db.query(models.BaiDangTuyen).filter(models.BaiDangTuyen.ma_nhom == ma_nhom).update({"trang_thai": "da_dong"})
+        db.query(models.YeuCauThamGia).filter(
+            models.YeuCauThamGia.ma_nhom == ma_nhom,
+            models.YeuCauThamGia.trang_thai == 'cho_duyet'
+        ).update({
+            "trang_thai": "da_tu_choi",
+            "ly_do_tu_choi": "Nhóm đã giải tán"
+        }, synchronize_session=False)
+        db.commit()
+        return {"message": "Đã giải tán nhóm thành công!"}
+    except Exception:
+        db.rollback()
+        logger.exception("Loi khi giai tan nhom %s", ma_nhom)
+        raise HTTPException(status_code=500, detail="Không thể giải tán nhóm. Vui lòng thử lại!")
 
 @app.delete("/api/nhom/{ma_nhom}/roi-nhom")
 def roi_nhom(ma_nhom: int, current_user: models.TaiKhoan = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -763,28 +911,42 @@ def gui_danh_gia(req: dict, current_user: models.TaiKhoan = Depends(get_current_
 class ConnectionManager:
     def __init__(self):
         self.active_connections: Dict[int, List[WebSocket]] = {}
+
     async def connect(self, websocket: WebSocket, ma_nhom: int):
         await websocket.accept()
         if ma_nhom not in self.active_connections: self.active_connections[ma_nhom] = []
         self.active_connections[ma_nhom].append(websocket)
+
     def disconnect(self, websocket: WebSocket, ma_nhom: int):
         if ma_nhom in self.active_connections and websocket in self.active_connections[ma_nhom]:
             self.active_connections[ma_nhom].remove(websocket)
+
     async def broadcast(self, message: dict, ma_nhom: int):
-        if ma_nhom in self.active_connections:
-            for connection in self.active_connections[ma_nhom]:
-                await connection.send_json(message)
+        connections = list(self.active_connections.get(ma_nhom, []))
+        if not connections:
+            return
+
+        results = await asyncio.gather(
+            *(asyncio.wait_for(connection.send_json(message), timeout=3) for connection in connections),
+            return_exceptions=True
+        )
+        for connection, result in zip(connections, results):
+            if isinstance(result, (WebSocketDisconnect, OSError, RuntimeError, asyncio.TimeoutError)):
+                logger.warning("Removing stale chat connection for group %s: %s", ma_nhom, result)
+                self.disconnect(connection, ma_nhom)
+            elif isinstance(result, Exception):
+                raise result
 
 manager = ConnectionManager()
 
 @app.websocket("/ws/chat/{ma_nhom}/{ma_tai_khoan}")
 async def websocket_endpoint(websocket: WebSocket, ma_nhom: int, ma_tai_khoan: int, db: Session = Depends(get_db)):
     await manager.connect(websocket, ma_nhom)
-    sv = db.query(models.SinhVien).filter(models.SinhVien.ma_tai_khoan == ma_tai_khoan).first()
-    ten_nguoi_gui = sv.ho_ten if sv else "Sinh viên"
-    avatar_nguoi_gui = sv.anh_dai_dien if sv and sv.anh_dai_dien else ""
-    
     try:
+        sv = db.query(models.SinhVien).filter(models.SinhVien.ma_tai_khoan == ma_tai_khoan).first()
+        ten_nguoi_gui = sv.ho_ten if sv else "Sinh viên"
+        avatar_nguoi_gui = sv.anh_dai_dien if sv and sv.anh_dai_dien else ""
+
         while True:
             data = await websocket.receive_text()
             new_msg = models.TinNhan(ma_nhom=ma_nhom, nguoi_gui=ma_tai_khoan, noi_dung=data)
@@ -796,6 +958,8 @@ async def websocket_endpoint(websocket: WebSocket, ma_nhom: int, ma_tai_khoan: i
             }
             await manager.broadcast(msg_data, ma_nhom)
     except WebSocketDisconnect:
+        pass
+    finally:
         manager.disconnect(websocket, ma_nhom)
 
 @app.get("/api/nhom/{ma_nhom}/tin-nhan")
@@ -1256,6 +1420,23 @@ def admin_xu_ly_bao_cao(ma_bao_cao: int, req: XuLyBaoCaoRequest, admin: models.T
     if not bc: raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo")
 
     if req.trang_thai == 'da_xu_ly':
+        if req.hinh_phat == 'reset_diem':
+            ma_ngoi_nhan = None
+            if bc.loai_doi_tuong == 'khieu_nai_diem':
+                ma_ngoi_nhan = bc.nguoi_bao_cao
+            elif bc.loai_doi_tuong == 'tai_khoan':
+                ma_ngoi_nhan = bc.ma_doi_tuong
+
+            if ma_ngoi_nhan:
+                sv = db.query(models.SinhVien).filter(
+                    models.SinhVien.ma_tai_khoan == ma_ngoi_nhan
+                ).first()
+                if sv:
+                    sv.diem_uy_tin = 5.0
+                db.query(models.DanhGia).filter(
+                    models.DanhGia.nguoi_duoc_danh_gia == ma_ngoi_nhan
+                ).delete(synchronize_session=False)
+
         if req.hinh_phat == 'khoa_tk' and bc.loai_doi_tuong == 'tai_khoan':
             tk = db.query(models.TaiKhoan).filter(models.TaiKhoan.ma_tai_khoan == bc.ma_doi_tuong).first()
             if tk: tk.trang_thai = 'bi_khoa'

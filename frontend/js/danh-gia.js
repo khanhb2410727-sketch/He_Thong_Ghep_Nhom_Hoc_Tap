@@ -3,7 +3,7 @@ let nhomDangDanhGia = null;
 let diemDanhGia = { 'thai-do': 0, 'dong-gop': 0, 'giao-tiep': 0, 'dung-han': 0 };
 
 document.addEventListener('DOMContentLoaded', async () => {
-    if (!localStorage.getItem('token')) { window.location.href = 'dang-nhap.html'; return; }
+    if (!getAuthToken()) { window.location.href = 'dang-nhap.html'; return; }
     await loadDanhSachNhom();
     setupStarRating();
     setupCharCount();

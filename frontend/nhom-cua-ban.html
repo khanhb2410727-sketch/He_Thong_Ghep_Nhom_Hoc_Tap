@@ -112,7 +112,19 @@
             <div class="form-group" style="margin-bottom: 12px;"><label class="form-label">Tên nhóm *</label><input type="text" class="form-input" id="tao-ten-nhom" placeholder="VD: Nhóm làm đồ án Mật mã học"></div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
                 <div class="form-group"><label class="form-label">Môn học *</label><select class="form-select" id="tao-mon-hoc"><option value="">-- Đang tải môn học --</option></select></div>
-                <div class="form-group"><label class="form-label">Lĩnh vực</label><input type="text" class="form-input" id="tao-linh-vuc" value="An toàn thông tin" readonly style="background: var(--bg-hover);"></div>
+                <div class="form-group">
+                    <label class="form-label" for="tao-linh-vuc">Lĩnh vực</label>
+                    <select class="form-select" id="tao-linh-vuc">
+                        <option value="An toàn thông tin" selected>An toàn thông tin</option>
+                        <option value="Khoa học máy tính">Khoa học máy tính</option>
+                        <option value="Công nghệ thông tin">Công nghệ thông tin</option>
+                        <option value="Kỹ thuật phần mềm">Kỹ thuật phần mềm</option>
+                        <option value="Hệ thống thông tin">Hệ thống thông tin</option>
+                        <option value="Mạng máy tính và truyền thông dữ liệu">Mạng máy tính và truyền thông dữ liệu</option>
+                        <option value="Trí tuệ nhân tạo">Trí tuệ nhân tạo</option>
+                        <option value="Truyền thông đa phương tiện">Truyền thông đa phương tiện</option>
+                    </select>
+                </div>
             </div>
             <div class="form-group" style="margin-bottom: 24px;"><label class="form-label">Mô tả chung</label><textarea class="form-textarea" id="tao-mo-ta" rows="3" placeholder="Giới thiệu về nhóm..."></textarea></div>
             <div style="display: flex; gap: 12px; justify-content: flex-end;"><button class="btn btn-secondary" onclick="dongModalTaoNhom()">Hủy</button><button class="btn btn-primary" onclick="xuLyTaoNhom()">Tạo nhóm</button></div>

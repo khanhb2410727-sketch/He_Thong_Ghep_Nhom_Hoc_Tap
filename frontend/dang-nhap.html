@@ -150,8 +150,7 @@
                         return;
                     }
 
-                    localStorage.setItem('token', data.access_token);
-                    localStorage.setItem('user', JSON.stringify(data.user));
+                    setAuthSession(data.access_token, data.user);
                     
                     showToast('Đăng nhập thành công!', 'success');
                     

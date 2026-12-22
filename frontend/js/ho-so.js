@@ -6,7 +6,7 @@ let selectedSoThich = []; let allSoThichData = []; let isEditSoThich = false;
 let isEditLichRanh = false;
 
 document.addEventListener('DOMContentLoaded', async () => {
-    if (!localStorage.getItem('token')) { window.location.href = 'dang-nhap.html'; return; }
+    if (!getAuthToken()) { window.location.href = 'dang-nhap.html'; return; }
     setupTabs(); 
     tuDongTaoNienKhoa(); 
     await loadHoSo(); 
@@ -58,15 +58,15 @@ async function loadHoSo() {
             elUyTin.textContent = data.diem_uy_tin ? data.diem_uy_tin.toFixed(1) : "5.0";
         }
         
-        if (data.anh_dai_dien) {
-            document.getElementById('header-avatar').src = data.anh_dai_dien;
-            const userStr = localStorage.getItem('user');
-            if (userStr) {
-                const user = JSON.parse(userStr);
-                user.anh_dai_dien = data.anh_dai_dien;
-                localStorage.setItem('user', JSON.stringify(user));
-                if (typeof updateHeaderAuth === 'function') updateHeaderAuth(); 
-            }
+        const avatarUrl = data.anh_dai_dien || `https://api.dicebear.com/7.x/adventurer/svg?seed=${encodeURIComponent(data.ho_ten || 'Felix')}`;
+        document.getElementById('header-avatar').src = avatarUrl;
+
+        const user = getAuthUser();
+        if (user) {
+            user.ho_ten = data.ho_ten || user.ho_ten;
+            user.anh_dai_dien = data.anh_dai_dien || '';
+            sessionStorage.setItem('user', JSON.stringify(user));
+            if (typeof updateHeaderAuth === 'function') updateHeaderAuth();
         }
         
         document.getElementById('view-email').textContent = data.email;
@@ -105,14 +105,14 @@ async function uploadAvatar(input) {
     if (!input.files || input.files.length === 0) return;
     const formData = new FormData(); formData.append("file", input.files[0]);
     try {
-        const res = await fetch(`${API_BASE}/tai-khoan/avatar`, { method: 'POST', headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }, body: formData });
+        const res = await fetch(`${API_BASE}/tai-khoan/avatar`, { method: 'POST', headers: { 'Authorization': `Bearer ${getAuthToken()}` }, body: formData });
         const data = await res.json();
         if (res.ok) { 
             document.getElementById('header-avatar').src = data.avatar_url; 
-            const userStr = localStorage.getItem('user');
-            if (userStr) {
-                const user = JSON.parse(userStr); user.anh_dai_dien = data.avatar_url;
-                localStorage.setItem('user', JSON.stringify(user));
+            const user = getAuthUser();
+            if (user) {
+                user.anh_dai_dien = data.avatar_url;
+                sessionStorage.setItem('user', JSON.stringify(user));
                 if (typeof updateHeaderAuth === 'function') { updateHeaderAuth(); }
             }
             showToast('Cập nhật ảnh thành công!', 'success'); 
@@ -389,7 +389,7 @@ async function submitKhieuNaiDiem() {
     btn.textContent = 'Đang gửi...'; btn.disabled = true;
 
     try {
-        const token = localStorage.getItem('token');
+        const token = getAuthToken();
         const res = await fetch(`${API_BASE}/khieu-nai-diem`, {
             method: 'POST',
             headers: { 'Authorization': `Bearer ${token}` },
